@@ -1,0 +1,55 @@
+[Unit]
+Description=Relay AI account API
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+Type=simple
+User=relay-ai
+Group=relay-ai
+WorkingDirectory=/opt/relay-ai
+Environment=NODE_ENV=production
+Environment=HOST=127.0.0.1
+Environment=PORT=3000
+Environment=PUBLIC_ORIGIN=https://185.252.147.140
+Environment=CVC_ORIGIN=https://ru.cheapvibecode.ru
+EnvironmentFile=-/etc/relay-ai.env
+Environment=CVC_MONITOR_PATH=/var/lib/relay-ai/model-health.json
+StateDirectory=relay-ai
+ExecStart=/opt/relay-runtime/node/bin/node --max-old-space-size=160 server/index.mjs
+Restart=on-failure
+RestartSec=5
+TimeoutStopSec=25
+MemoryMax=256M
+MemorySwapMax=0
+CPUQuota=50%
+TasksMax=48
+LimitNOFILE=1024
+UMask=0077
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+PrivateDevices=true
+ProtectKernelTunables=true
+ProtectKernelModules=true
+ProtectKernelLogs=true
+ProtectControlGroups=true
+ProtectClock=true
+RestrictSUIDSGID=true
+RestrictRealtime=true
+RestrictNamespaces=true
+LockPersonality=true
+CapabilityBoundingSet=
+AmbientCapabilities=
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+ProtectProc=invisible
+ProcSubset=pid
+InaccessiblePaths=-/opt/julia -/opt/personal_ai_bot -/opt/vpn-cascade -/opt/vpn-cascade-hy2 -/opt/vpn-warp -/etc/letsencrypt
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=30
+
+[Install]
+WantedBy=multi-user.target

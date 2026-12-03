@@ -450,36 +450,6 @@ button { font-family: inherit; }
 }
 .app-shell.is-ready { opacity: 1; }
 
-.telegram-banner {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  flex-wrap: wrap;
-  gap: 16px;
-  padding: 20px 24px;
-  margin-bottom: 28px;
-}
-.telegram-banner h2 { margin: 0; font-size: 15px; font-weight: 600; }
-.telegram-banner h2 span { display: inline-block; color: var(--text-3); font: 11px/1.6 var(--mono); }
-.telegram-banner p, .telegram-description {
-  margin: 8px 0 0;
-  color: var(--text-2);
-  font-size: 13px;
-  line-height: 1.65;
-}
-.telegram-link { text-decoration: none; max-width: 100%; height: auto; min-height: 44px; }
-.telegram-link svg { flex-shrink: 0; }
-.telegram-description { margin: 0 0 24px; }
-.telegram-features {
-  margin: 0 0 28px;
-  padding-left: 20px;
-  color: var(--text-2);
-  font-size: 13px;
-  line-height: 1.7;
-}
-.telegram-features li + li { margin-top: 8px; }
-.telegram-actions { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 16px; }
-
 /* topbar */
 .topbar {
   position: sticky;
@@ -785,7 +755,7 @@ button { font-family: inherit; }
 }
 .model-thead, .model-trow {
   display: grid;
-  grid-template-columns: minmax(200px, 1.5fr) 0.8fr 120px 130px 140px;
+  grid-template-columns: minmax(170px, 1.5fr) 0.7fr 90px 110px 90px minmax(150px, 190px);
   align-items: center;
   gap: 14px;
   padding: 0 24px;
@@ -833,6 +803,11 @@ button { font-family: inherit; }
 .model-meta { color: var(--text-2); font: 11px/1.4 var(--mono); overflow: hidden; text-overflow: ellipsis; }
 .model-trow { cursor: pointer; }
 .model-trow:focus-visible { outline: 1px solid rgba(255, 255, 255, 0.5); outline-offset: -1px; }
+.model-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding: 10px 0; }
+.model-actions .model-copy { margin: 0; }
+.model-test-result { flex-basis: 100%; text-align: right; font-size: 11px; color: var(--text-2); }
+.model-latency { font: 12px var(--mono); color: var(--text-2); }
+.model-copy:disabled { opacity: 0.45; cursor: default; }
 
 /* Colored multiplier badge: green (cheap) -> red (expensive) via CSS vars set inline */
 .model-mult {
@@ -1598,7 +1573,9 @@ dialog.key-dialog::backdrop {
   .no-key-actions { width: 100%; }
   .no-key-actions .btn-ghost, .no-key-actions .buy-link-button { width: 100%; }
   .model-thead { display: none; }
-  .model-trow { grid-template-columns: minmax(0, 1fr) auto auto auto; gap: 10px; padding: 14px 16px; }
+  .model-trow { grid-template-columns: minmax(0, 1fr) auto auto; gap: 10px; padding: 14px 16px; }
+  .model-actions { grid-column: 1 / -1; justify-content: flex-start; padding: 0; }
+  .model-test-result { text-align: left; }
   .model-meta { display: none; }
   .model-mult { font-size: 14px; padding: 6px 10px; }
   .uptime-badge { font-size: 10.5px; padding: 5px 8px; }

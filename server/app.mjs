@@ -1,15 +1,14 @@
 import { createServer } from 'node:http';
-import { normalizeBalance, readProvider } from './provider.mjs';
+import { normalizeBalance, readProvider, readLimitedText } from './provider.mjs';
 import { instructionCatalog, instructionProxyPaths } from './instructions.mjs';
+import { canProbe, probeModel } from './monitor.mjs';
 
 const send = (res, status, data) => {
   res.writeHead(status, { 'Content-Type': 'application/json; charset=utf-8' });
   res.end(JSON.stringify(data));
 };
 
-const allowedOrigins = new Set([
-  'https://l1ttlefox.github.io',
-]);
+const allowedOrigins = new Set(); // Production frontend uses the same origin.
 
 // Rewrite only links to the proxied instruction scripts themselves. Direct API
 // URLs (/v1, /backend-api) and bare API roots must keep pointing at the
@@ -51,9 +50,11 @@ function rebrandProvider(body, pathname) {
     : out.replace(/cheapvibecode(?!\.ru|\/i\b|-grok\b|-composer\b)/g, 'relayai');
 }
 
-export function createApp({ request }) {
-  const publicOrigin = process.env.PUBLIC_ORIGIN || 'https://relay-ai-ami6.onrender.com';
+export function createApp({ request, catalog = null, monitor = null, probe = probeModel }) {
+  const publicOrigin = process.env.PUBLIC_ORIGIN || 'http://127.0.0.1:3000';
   const instructions = instructionCatalog({ publicOrigin });
+  let active = 0;
+  const probes = new Set();
   return createServer(async (req, res) => {
     res.setHeader('Cache-Control', 'no-store');
     res.setHeader('X-Content-Type-Options', 'nosniff');
@@ -69,14 +70,17 @@ export function createApp({ request }) {
       res.writeHead(204);
       return res.end();
     }
+    if (active >= 16) return send(res, 503, { error: 'Сервер занят. Попробуйте позже' });
+    active++;
     const controller = new AbortController();
     res.on('close', () => { if (!res.writableFinished) controller.abort(); });
     try {
       const { pathname: path } = new URL(req.url, 'http://localhost');
       const isInstructionProxy = instructionProxyPaths.has(path);
-      if (!['/api/account', '/api/instructions', '/api/models'].includes(path) && !isInstructionProxy) return send(res, 404, { error: 'Endpoint не найден' });
-      if (req.method !== 'GET') {
-        res.setHeader('Allow', 'GET');
+      if (!['/api/account', '/api/instructions', '/api/models', '/api/catalog', '/api/model-test'].includes(path) && !isInstructionProxy) return send(res, 404, { error: 'Endpoint не найден' });
+      const method = path === '/api/model-test' ? 'POST' : 'GET';
+      if (req.method !== method) {
+        res.setHeader('Allow', method);
         return send(res, 405, { error: 'Разрешён только GET' });
       }
       if (isInstructionProxy) {
@@ -84,21 +88,38 @@ export function createApp({ request }) {
         const upstream = await request.instruction(req.url, controller.signal, {
           ...(req.headers.authorization ? { Authorization: req.headers.authorization } : {}),
         });
+        const body = await readLimitedText(upstream);
         res.writeHead(upstream.status, {
           'Content-Type': upstream.headers.get('content-type') || 'text/plain; charset=utf-8',
         });
-        const body = await upstream.text();
         return res.end(rebrandProvider(proxyInstructionLinks(body, publicOrigin), path));
       }
       if (path === '/api/instructions') return send(res, 200, instructions);
+      if (path === '/api/catalog') {
+        const cached = catalog?.get();
+        if (!cached) return send(res, 503, { error: 'Каталог пока недоступен' });
+        return send(res, 200, monitor ? monitor.decorate(cached) : cached);
+      }
       const key = /^Bearer ([^\s]+)$/i.exec(req.headers.authorization || '')?.[1];
       if (!key || key.length > 512) return send(res, 401, { error: 'Введите API-ключ' });
+      if (path === '/api/model-test') {
+        const params = new URL(req.url, 'http://localhost').searchParams;
+        if (params.get('confirm') !== '1') return send(res, 400, { error: 'Подтвердите списание токенов' });
+        const model = catalog?.get()?.data.find(model => model.id === params.get('model'));
+        if (!model || !canProbe(model)) return send(res, 400, { error: 'Текстовая проверка недоступна для этой модели' });
+        if (probes.has(key) || probes.size >= 3) return send(res, 429, { error: 'Проверка уже выполняется. Попробуйте позже' });
+        probes.add(key);
+        try { return send(res, 200, await probe({ model: model.id, key, manual: true, signal: controller.signal })); }
+        finally { probes.delete(key); }
+      }
       if (path === '/api/models') return send(res, 200, await readProvider(request, '/v1/models', key, controller.signal));
       const data = await readProvider(request, '/v1/balance', key, controller.signal);
       send(res, 200, normalizeBalance(data, 'token_balance'));
     } catch (error) {
       if (!res.destroyed && !res.headersSent) send(res, error.status || (error.name === 'TimeoutError' ? 504 : 502), { error: error.status ? error.message : 'Не удалось получить данные провайдера' });
       else if (!res.destroyed) res.destroy();
+    } finally {
+      active--;
     }
   });
 }

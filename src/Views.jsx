@@ -1,11 +1,12 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Activity, ArrowRight, Eye, KeyRound, RefreshCw, Search, ShieldCheck, X, Zap } from 'lucide-react';
-import { loadModels, useResource } from './hooks';
+import { loadCatalog, loadModels, useResource } from './hooks';
 import { modelInfo, multiplierStyle, uptimeTier } from './modelScale';
 import { modelSnapshot, snapshotAsOf } from './modelData';
 import { ErrorBlock, LoadingBlock, PurchaseButton, PurchaseLinks } from './components';
 import { useToast } from './Toast';
 import { useI18n } from './i18n';
+import { api } from './api';
 
 const fmtUptime = (value, locale) => (value == null
   ? '—'
@@ -148,9 +149,9 @@ function ModelDialog({ model, onClose }) {
   if (!model) return <dialog ref={ref} className="model-dialog" onClose={onClose} />;
 
   const id = String(model.id ?? '');
-  const info = modelInfo(id);
+  const info = { ...modelInfo(id), ...model };
   const modality = name => t(`modality.${name}`) || name;
-  const snapshotDate = new Date(`${snapshotAsOf}T00:00:00`).toLocaleDateString(locale);
+  const snapshotDate = model.updatedAt ? new Date(model.updatedAt).toLocaleString(locale) : new Date(`${snapshotAsOf}T00:00:00`).toLocaleDateString(locale);
 
   return <dialog ref={ref} className="model-dialog" aria-label={id}
     onClose={onClose}
@@ -214,10 +215,28 @@ function ModelDialog({ model, onClose }) {
 /* ---------------- Модели ---------------- */
 export function ModelsView({ apiKey, onOpenKeyDialog }) {
   const resource = useResource(loadModels, apiKey);
+  const catalog = useResource(loadCatalog, '', false);
   const [query, setQuery] = useState('');
   const [details, setDetails] = useState(null);
+  const [testing, setTesting] = useState('');
+  const [testResults, setTestResults] = useState({});
+  const testController = useRef(null);
   const toast = useToast();
   const { t, locale, translateError } = useI18n();
+  useEffect(() => { setTestResults({}); setTesting(''); return () => testController.current?.abort(); }, [apiKey]);
+
+  async function testModel(model) {
+    if (!apiKey) { onOpenKeyDialog(); return; }
+    if (testing || !window.confirm(t('models.testConfirm', { model: model.id }))) return;
+    const controller = new AbortController();
+    testController.current = controller;
+    setTesting(model.id);
+    try {
+      const result = await api.testModel(apiKey, model.id, controller.signal);
+      if (!controller.signal.aborted) setTestResults(results => ({ ...results, [model.id]: result }));
+    } catch (error) { if (!controller.signal.aborted) toast(translateError(error.message), true); }
+    finally { if (!controller.signal.aborted) setTesting(''); }
+  }
 
   const publicModels = useMemo(
     () => Object.keys(modelSnapshot).map(id => ({ id })),
@@ -226,10 +245,14 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
   const models = useMemo(() => {
     const list = apiKey
       ? (Array.isArray(resource.data?.data) ? resource.data.data : [])
-      : publicModels;
+      : (catalog.data?.data || publicModels);
+    const metadata = new Map((catalog.data?.data || []).map(model => [model.id, model]));
+    const enriched = list.map(model => ({ ...(metadata.get(model.id) || {}), ...model,
+      ...(catalog.data ? { updatedAt: catalog.data.updatedAt } : {}),
+    }));
     const q = query.trim().toLowerCase();
-    return q ? list.filter(m => String(m.id).toLowerCase().includes(q)) : list;
-  }, [apiKey, publicModels, resource.data, query]);
+    return q ? enriched.filter(m => String(m.id).toLowerCase().includes(q)) : enriched;
+  }, [apiKey, publicModels, resource.data, catalog.data, query]);
 
   async function copyId(id) {
     try {
@@ -270,13 +293,14 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
         <span>{t('models.col.model')}</span>
         <span>{t('models.col.provider')}</span>
         <span>{t('models.col.multiplier')}</span>
-        <span>{t('models.col.uptime')}</span>
+          <span>{t('models.col.uptime')}</span>
+          <span>{t('models.col.ttft')}</span>
         <span style={{ justifySelf: 'end' }}>{t('models.col.action')}</span>
       </div>
       {models.length === 0 && <p className="table-empty">{t('models.none')}{query ? t('models.noneQuery') : ''}.</p>}
       {models.map(model => {
         const id = String(model.id ?? '');
-        const info = modelInfo(id);
+        const info = { ...modelInfo(id), ...model };
         return <div className="model-trow" key={id} role="button" tabIndex={0} title={t('models.rowHint')}
           onClick={() => setDetails(model)}
           onKeyDown={e => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); setDetails(model); } }}>
@@ -286,12 +310,25 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
           </span>
           <span className="model-meta">{modelProvider(model)}</span>
           <MultiplierBadge value={info?.multiplier} />
-          <UptimeBadge value={info?.uptime} />
-          <button className="model-copy" onClick={e => { e.stopPropagation(); copyId(id); }}>{t('models.copy')}</button>
+           <UptimeBadge value={info?.uptime} />
+           <span className="model-latency" title={model.checkedAt ? new Date(model.checkedAt).toLocaleString(locale) : ''}>{model.ttftMs == null ? '—' : `${(model.ttftMs / 1000).toFixed(2)} ${t('models.seconds')}`}</span>
+           <div className="model-actions" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
+             <button className="model-copy" onClick={() => copyId(id)}>{t('models.copy')}</button>
+             <button className="model-copy" disabled={Boolean(testing) || model.probeSupported === false || !catalog.data} onClick={() => testModel(model)}>{testing === id ? t('models.testing') : t('models.test')}</button>
+             {testResults[id] && <span className="model-test-result" role="status">{testResults[id].ok
+               ? `${(testResults[id].ttftMs / 1000).toFixed(2)} ${t('models.seconds')} · ${testResults[id].tokensPerSecond == null ? '—' : testResults[id].tokensPerSecond} ${t('models.tokensPerSecond')}`
+               : t('models.testFailed')}</span>}
+           </div>
         </div>;
       })}
     </div>}
-    {(resource.data || !apiKey) && <p className="pricing-note">{t(apiKey ? 'models.pricingNote' : 'models.publicPricingNote', { date: snapshotDate })}</p>}
+    {(resource.data || !apiKey) && <p className="pricing-note">{catalog.data
+      ? t('models.synced', { date: new Date(catalog.data.updatedAt).toLocaleString(locale) })
+      : t(apiKey ? 'models.pricingNote' : 'models.publicPricingNote', { date: snapshotDate })}
+      {catalog.data && <> {t('models.probeNote')}</>}
+      {catalog.data?.monitoringKeyUnavailable && <> {t('models.monitorKeyUnavailable')}</>}
+      {catalog.data && (catalog.error || Date.now() - Date.parse(catalog.data.updatedAt) > 25 * 60 * 1000) && <> {t('models.syncFailed')}</>}
+    </p>}
     {resource.error && resource.data && <p className="balance-note is-error" role="alert" style={{ textAlign: 'center', marginTop: 18 }}>{t('balance.staleError', { error: translateError(resource.error) })}</p>}
     <ModelDialog model={details} onClose={() => setDetails(null)} />
   </div>;
@@ -305,7 +342,7 @@ function faqItems(lang) {
       a: <>
         <p>The provider counts the tokens of every request — input, output and internal reasoning — and multiplies that amount by the model multiplier shown in the catalog. The result is deducted from your balance.</p>
         <p>Example: a request to a <code>×2</code> model that produces 10 000 tokens of work deducts 20 000 tokens from the balance. The same request to a <code>×0.1</code> model costs only 1 000 tokens. Cached input tokens can be billed at a lower rate depending on the model.</p>
-        <p>The balance is a token quota. Multipliers in the catalog are a dated snapshot of provider pricing.</p>
+        <p>The balance is a token quota. The server refreshes model multipliers every 20 minutes.</p>
       </>,
     },
     {
@@ -331,7 +368,7 @@ function faqItems(lang) {
       a: <>
         <p>Провайдер считает токены каждого запроса — входные, выходные и внутренние рассуждения модели — и умножает их количество на множитель модели из каталога. Результат списывается с вашего баланса.</p>
         <p>Пример: запрос к модели с множителем <code>×2</code>, в котором выполнено 10 000 токенов работы, спишет с баланса 20 000 токенов. Тот же запрос к модели <code>×0.1</code> обойдётся всего в 1 000 токенов. Кэшированные входные токены у части моделей тарифицируются дешевле.</p>
-        <p>Баланс — это квота токенов. Множители в каталоге — датированный снимок тарифов провайдера.</p>
+        <p>Баланс — это квота токенов. Сервер обновляет множители моделей каждые 20 минут.</p>
       </>,
     },
     {

@@ -6,14 +6,40 @@ import { createProvider } from './provider.mjs';
 
 const headers = key => ({ Authorization: `Bearer ${key}` });
 const json = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'Content-Type': 'application/json' } });
-async function setup(t, fetchImpl, instructionFetchImpl) {
+async function setup(t, fetchImpl, instructionFetchImpl, catalog = null, probe) {
   const request = createProvider({ fetchImpl });
   if (instructionFetchImpl) request.instruction = (...args) => instructionFetchImpl(...args);
-  const app = createApp({ request });
+  const app = createApp({ request, catalog, probe });
   app.listen(0, '127.0.0.1'); await once(app, 'listening');
   t.after(async () => { app.closeAllConnections(); await new Promise(resolve => app.close(resolve)); });
   return `http://127.0.0.1:${app.address().port}`;
 }
+
+test('public catalog serves the shared snapshot without changing buyer model access', async t => {
+  let snapshot = null;
+  const base = await setup(t, async (url, options) => {
+    assert.equal(options.headers.Authorization, 'Bearer buyer');
+    return json({ data: [{ id: 'buyer-only' }] });
+  }, null, { get: () => snapshot });
+  assert.equal((await fetch(base + '/api/catalog')).status, 503);
+  snapshot = { data: [{ id: 'shared-model', multiplier: 2 }], updatedAt: '2026-12-03T00:00:00Z', uptimeAvailable: false };
+  assert.deepEqual(await (await fetch(base + '/api/catalog')).json(), snapshot);
+  assert.equal((await fetch(base + '/api/models')).status, 401);
+  assert.deepEqual(await (await fetch(base + '/api/models', { headers: headers('buyer') })).json(), { data: [{ id: 'buyer-only' }] });
+});
+
+test('manual probe requires confirmation, uses the buyer key and validates model support', async t => {
+  const base = await setup(t, async () => { throw new Error('Unexpected provider read'); }, null,
+    { get: () => ({ data: [{ id: 'text', output: ['text'] }, { id: 'image', output: ['image'] }] }) },
+    async options => { assert.equal(options.key, 'buyer'); assert.equal(options.model, 'text'); assert.equal(options.manual, true); return { ok: true, ttftMs: 123, tokensPerSecond: 45 }; });
+  const post = path => fetch(base + path, { method: 'POST', headers: headers('buyer') });
+  assert.equal((await post('/api/model-test?model=text')).status, 400);
+  assert.equal((await post('/api/model-test?model=image&confirm=1')).status, 400);
+  assert.equal((await fetch(base + '/api/model-test?model=text&confirm=1', { method: 'POST' })).status, 401);
+  assert.equal((await fetch(base + '/api/model-test?model=text&confirm=1')).status, 405);
+  const result = await (await post('/api/model-test?model=text&confirm=1')).json();
+  assert.equal(result.tokensPerSecond, 45);
+});
 
 test('balance is read using the buyer key, preserves zero and refreshes each request', async t => {
   let balance = 10000;
@@ -34,7 +60,7 @@ test('balance is read using the buyer key, preserves zero and refreshes each req
   assert.equal((await fetch(base + '/api/account')).status, 401);
 });
 
-test('GitHub Pages can call the API with buyer authorization', async t => {
+test('old GitHub Pages origin no longer receives CORS access', async t => {
   const base = await setup(t, async () => json({ token_balance: 10000 }));
   const origin = 'https://l1ttlefox.github.io';
   const preflight = await fetch(base + '/api/account', {
@@ -45,15 +71,14 @@ test('GitHub Pages can call the API with buyer authorization', async t => {
       'Access-Control-Request-Headers': 'authorization',
     },
   });
-  assert.equal(preflight.status, 204);
-  assert.equal(preflight.headers.get('access-control-allow-origin'), origin);
-  assert.match(preflight.headers.get('access-control-allow-headers'), /Authorization/i);
+  assert.equal(preflight.status, 403);
+  assert.equal(preflight.headers.get('access-control-allow-origin'), null);
 
   const response = await fetch(base + '/api/account', {
     headers: { ...headers('key-a'), Origin: origin },
   });
   assert.equal(response.status, 200);
-  assert.equal(response.headers.get('access-control-allow-origin'), origin);
+  assert.equal(response.headers.get('access-control-allow-origin'), null);
 
   const denied = await fetch(base + '/api/account', {
     method: 'OPTIONS',
@@ -77,13 +102,13 @@ test('generation and history routes cannot invoke upstream', async t => {
 
 test('documented installer routes are served through this backend', async t => {
   const base = await setup(t, async () => assert.fail('AI data endpoint must not be called'), async (url, signal, options) => {
-    assert.equal(new URL(url, 'https://relay-ai-ami6.onrender.com').pathname, '/icw');
+    assert.equal(new URL(url, 'http://127.0.0.1:3000').pathname, '/icw');
     assert.equal(options.Authorization, 'Bearer key-a');
     return new Response("iex(irm 'https://ru.cheapvibecode.ru/icm'); Invoke-RestMethod 'https://ru.cheapvibecode.ru/v1/models'", { headers: { 'Content-Type': 'text/plain' } });
   });
   const response = await fetch(base + '/icw', { headers: headers('key-a') });
   assert.equal(response.status, 200);
-  assert.equal(await response.text(), "iex(irm 'https://relay-ai-ami6.onrender.com/icm'); Invoke-RestMethod 'https://ru.cheapvibecode.ru/v1/models'");
+  assert.equal(await response.text(), "iex(irm 'http://127.0.0.1:3000/icm'); Invoke-RestMethod 'https://ru.cheapvibecode.ru/v1/models'");
   assert.equal((await fetch(base + '/v1/chat/completions')).status, 404);
 });
 
@@ -110,8 +135,8 @@ test('installer scripts keep direct API URLs on the provider host', async t => {
     `Invoke-RestMethod -Uri 'https://ru.cheapvibecode.ru/backend-api/codex/models'`,
     `OPENAI_BASE_URL=https://ru.cheapvibecode.ru/v1`,
     `base_url = "https://ru.cheapvibecode.ru/backend-api/codex"`,
-    `$ConfigUrl = "https://relay-ai-ami6.onrender.com/downloads/opencode.jsonc"`,
-    `iex(irm 'https://relay-ai-ami6.onrender.com/uc?shell=powershell')`,
+    `$ConfigUrl = "http://127.0.0.1:3000/downloads/opencode.jsonc"`,
+    `iex(irm 'http://127.0.0.1:3000/uc?shell=powershell')`,
   ].join('\n'));
 
   // The query string must be preserved when proxying to the upstream.
@@ -204,7 +229,7 @@ test('instructions are hosted locally while AI endpoints remain direct', async t
   assert.equal(new Set(data.guides.map(g => g.id)).size, data.guides.length);
   for (const guide of data.guides) for (const example of guide.examples) {
     assert.equal(example.code.includes('localhost'), false);
-    if (example.scriptUrl) assert.equal(new URL(example.scriptUrl).origin, 'https://relay-ai-ami6.onrender.com');
+    if (example.scriptUrl) assert.equal(new URL(example.scriptUrl).origin, 'http://127.0.0.1:3000');
     if (guide.id === 'curl' || guide.id === 'python' || guide.id === 'javascript') {
       assert.equal(example.code.includes('https://ru.cheapvibecode.ru/v1/models'), false);
     } else {
@@ -221,8 +246,8 @@ test('instructions are hosted locally while AI endpoints remain direct', async t
   assert.equal(get('kimi-code').modelFormat, 'cheapvibecode/MODEL_ID');
   assert.equal(get('python').source, 'local-example');
   assert.ok(get('python').examples[0].code.includes('base_url="https://ru.cheapvibecode.ru/v1"'));
-  assert.equal(data.endpoints.models, 'https://relay-ai-ami6.onrender.com/api/models');
-  assert.equal(data.endpoints.balance, 'https://relay-ai-ami6.onrender.com/api/account');
+  assert.equal(data.endpoints.models, 'http://127.0.0.1:3000/api/models');
+  assert.equal(data.endpoints.balance, 'http://127.0.0.1:3000/api/account');
   assert.equal(data.endpoints.chat, 'https://ru.cheapvibecode.ru/v1/chat/completions');
 });
 

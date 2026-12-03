@@ -37,6 +37,7 @@ export function useResource(load, key = '', needsKey = true) {
 
 export const loadAccount = (key, signal) => api.getAccount(key, signal);
 export const loadModels = (key, signal) => api.getModels(key, signal);
+export const loadCatalog = (_, signal) => api.getCatalog(signal);
 export const loadGuides = (_, signal) => api.getInstructions(signal);
 
 /** Verifies a key against /api/account. Returns '' on success or a Russian error message. */
