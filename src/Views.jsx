@@ -249,7 +249,8 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
     const metadata = new Map((catalog.data?.data || []).map(model => [model.id, model]));
     const enriched = list.map(model => ({ ...(metadata.get(model.id) || {}), ...model,
       ...(catalog.data ? { updatedAt: catalog.data.updatedAt } : {}),
-    }));
+    })).sort((a, b) => modelProvider(a).localeCompare(modelProvider(b), 'en')
+      || String(a.id).localeCompare(String(b.id), 'en', { numeric: true }));
     const q = query.trim().toLowerCase();
     return q ? enriched.filter(m => String(m.id).toLowerCase().includes(q)) : enriched;
   }, [apiKey, publicModels, resource.data, catalog.data, query]);
