@@ -39,6 +39,15 @@ test('catalog sync tolerates unavailable uptime/pricing and preserves last succe
   assert.equal(catalog.get(), data);
 });
 
+test('Claude catalog uses public Kiro pricing rather than the key-specific route', async () => {
+  const catalog = createCatalogSync({ key: 'test', fetchImpl: async url => Response.json(url.pathname === '/v1/models'
+    ? { data: [{ id: 'claude-fable-5', multiplier: 12 }, { id: 'gpt-test', multiplier: 2 }] }
+    : { pricing_tiers: [{ model: 'claude-fable-5', multiplier: 8, claude_max_multiplier: 12, cc_max_multiplier: 24 }] }) });
+  const result = await catalog.refresh();
+  assert.equal(result.data[0].multiplier, 8);
+  assert.equal(result.data[1].multiplier, 2);
+});
+
 test('catalog sync deduplicates overlapping refreshes and rejects foreign origins', async () => {
   let calls = 0;
   const catalog = createCatalogSync({ key: 'test', fetchImpl: async url => {

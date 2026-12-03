@@ -50,7 +50,11 @@ export function createCatalogSync({ origin = process.env.CVC_ORIGIN || 'https://
       const data = modelList.map(model => {
         const tier = tiers.get(model.id);
         return { ...model,
-          multiplier: model.multiplier ?? tier?.multiplier ?? null,
+          // Claude's /v1/models multiplier follows the key's selected route.
+          // The dashboard displays the public Kiro rate instead.
+          multiplier: model.id.startsWith('claude')
+            ? (tier?.multiplier ?? model.base_multiplier ?? null)
+            : (model.multiplier ?? tier?.multiplier ?? null),
           cachedDiscount: tier?.cached_discount ?? null,
           vision: model.supports_vision ?? tier?.supports_vision ?? null,
           input: model.input_modalities ?? tier?.input_modalities ?? null,

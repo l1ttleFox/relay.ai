@@ -13,8 +13,6 @@ const fmtUptime = (value, locale) => (value == null
   : new Intl.NumberFormat(locale, { style: 'percent', minimumFractionDigits: 2, maximumFractionDigits: 2 }).format(value));
 
 function modelProvider(model) {
-  const info = modelInfo(model?.id);
-  if (info?.providerClass) return info.providerClass;
   const id = String(model?.id ?? '');
   if (id.includes('/')) return id.split('/')[0];
   for (const vendor of ['gpt', 'o1', 'o3', 'o4', 'chatgpt']) if (id.startsWith(vendor)) return 'openai';
@@ -24,6 +22,26 @@ function modelProvider(model) {
   if (id.startsWith('deepseek')) return 'deepseek';
   if (id.startsWith('kimi')) return 'moonshot';
   return model?.owned_by || '—';
+}
+
+function modelTier(model) {
+  const id = String(model.id).toLowerCase();
+  if (/fable|opus|astra|(?:^|-)ultra(?:-|$)/.test(id)) return 0;
+  if (/sonnet|(?:^|-)sol(?:-|$)|(?:^|-)pro(?:-|$)|(?:^|-)max(?:-|$)/.test(id)) return 1;
+  if (/terra/.test(id)) return 2;
+  if (/haiku|flash|luna|mini|nano|lite/.test(id)) return 4;
+  return 3;
+}
+
+function compareModels(a, b) {
+  const providerA = modelProvider(a);
+  const providerB = modelProvider(b);
+  const priority = provider => provider === 'anthropic' ? 0 : provider === 'openai' ? 1 : 2;
+  return priority(providerA) - priority(providerB)
+    || providerA.localeCompare(providerB, 'en')
+    || modelTier(a) - modelTier(b)
+    || String(b.id).replace(/^[^0-9]*/, '').localeCompare(String(a.id).replace(/^[^0-9]*/, ''), 'en', { numeric: true })
+    || String(a.id).localeCompare(String(b.id), 'en', { numeric: true });
 }
 
 function MultiplierBadge({ value, big = false }) {
@@ -279,9 +297,10 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
       : (catalog.data?.data || publicModels);
     const metadata = new Map((catalog.data?.data || []).map(model => [model.id, model]));
     const enriched = list.map(model => ({ ...(metadata.get(model.id) || {}), ...model,
+      ...(String(model.id).startsWith('claude') && metadata.has(model.id)
+        ? { multiplier: metadata.get(model.id).multiplier } : {}),
       ...(catalog.data ? { updatedAt: catalog.data.updatedAt } : {}),
-    })).sort((a, b) => modelProvider(a).localeCompare(modelProvider(b), 'en')
-      || String(a.id).localeCompare(String(b.id), 'en', { numeric: true }));
+    })).sort(compareModels);
     const q = query.trim().toLowerCase();
     return q ? enriched.filter(m => String(m.id).toLowerCase().includes(q)) : enriched;
   }, [apiKey, publicModels, resource.data, catalog.data, query]);
@@ -295,7 +314,6 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
     }
   }
 
-  const snapshotDate = new Date(`${snapshotAsOf}T00:00:00`).toLocaleDateString(locale);
   return <div className="view">
     <div className="page-head">
       <div>
@@ -356,10 +374,7 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
         </div>;
       })}
     </div>}
-    {(resource.data || !apiKey) && <p className="pricing-note">{catalog.data
-      ? t('models.synced', { date: new Date(catalog.data.updatedAt).toLocaleString(locale) })
-      : t(apiKey ? 'models.pricingNote' : 'models.publicPricingNote', { date: snapshotDate })}
-      {catalog.data && <> {t('models.probeNote')}</>}
+    {(resource.data || !apiKey) && (catalog.data?.monitoringKeyUnavailable || (catalog.data && (catalog.error || Date.now() - Date.parse(catalog.data.updatedAt) > 25 * 60 * 1000))) && <p className="pricing-note">
       {catalog.data?.monitoringKeyUnavailable && <> {t('models.monitorKeyUnavailable')}</>}
       {catalog.data && (catalog.error || Date.now() - Date.parse(catalog.data.updatedAt) > 25 * 60 * 1000) && <> {t('models.syncFailed')}</>}
     </p>}
