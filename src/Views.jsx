@@ -213,29 +213,60 @@ function ModelDialog({ model, onClose }) {
 }
 
 /* ---------------- Модели ---------------- */
+const TEST_WARNING_STORAGE = 'relay.ai.skip-test-warning.v1';
+function TestConfirmation({ model, onCancel, onConfirm }) {
+  const dialog = useRef(null);
+  const [skip, setSkip] = useState(false);
+  const { t } = useI18n();
+  useEffect(() => { dialog.current?.showModal(); }, []);
+  return <dialog ref={dialog} className="key-dialog" aria-labelledby="test-confirm-title" onCancel={onCancel}>
+    <h2 id="test-confirm-title">{t('models.testTitle')}</h2>
+    <p className="lead">{t('models.testConfirm', { model: model.id })}</p>
+    <label className="test-warning-option"><input type="checkbox" checked={skip} onChange={event => setSkip(event.target.checked)} />{t('models.skipWarning')}</label>
+    <div className="dialog-actions">
+      <button className="btn-primary" onClick={() => onConfirm(skip)}>{t('models.test')}</button>
+      <button className="btn-ghost" onClick={onCancel}>{t('models.cancelTest')}</button>
+    </div>
+  </dialog>;
+}
+
 export function ModelsView({ apiKey, onOpenKeyDialog }) {
   const resource = useResource(loadModels, apiKey);
   const catalog = useResource(loadCatalog, '', false);
   const [query, setQuery] = useState('');
   const [details, setDetails] = useState(null);
-  const [testing, setTesting] = useState('');
+  const [testing, setTesting] = useState({});
+  const [pendingTest, setPendingTest] = useState(null);
+  const [skipWarning, setSkipWarning] = useState(() => { try { return sessionStorage.getItem(TEST_WARNING_STORAGE) === '1'; } catch { return false; } });
   const [testResults, setTestResults] = useState({});
-  const testController = useRef(null);
+  const testControllers = useRef(new Map());
   const toast = useToast();
   const { t, locale, translateError } = useI18n();
-  useEffect(() => { setTestResults({}); setTesting(''); return () => testController.current?.abort(); }, [apiKey]);
+  useEffect(() => {
+    setTestResults({}); setTesting({}); setPendingTest(null);
+    return () => { for (const controller of testControllers.current.values()) controller.abort(); testControllers.current.clear(); };
+  }, [apiKey]);
 
   async function testModel(model) {
     if (!apiKey) { onOpenKeyDialog(); return; }
-    if (testing || !window.confirm(t('models.testConfirm', { model: model.id }))) return;
+    if (testControllers.current.has(model.id)) return;
+    if (!skipWarning) { setPendingTest(model); return; }
+    runTest(model);
+  }
+
+  async function runTest(model) {
+    if (testControllers.current.has(model.id)) return;
     const controller = new AbortController();
-    testController.current = controller;
-    setTesting(model.id);
+    testControllers.current.set(model.id, controller);
+    setTesting(current => ({ ...current, [model.id]: true }));
     try {
       const result = await api.testModel(apiKey, model.id, controller.signal);
       if (!controller.signal.aborted) setTestResults(results => ({ ...results, [model.id]: result }));
     } catch (error) { if (!controller.signal.aborted) toast(translateError(error.message), true); }
-    finally { if (!controller.signal.aborted) setTesting(''); }
+    finally {
+      if (testControllers.current.get(model.id) === controller) testControllers.current.delete(model.id);
+      if (!controller.signal.aborted) setTesting(current => { const next = { ...current }; delete next[model.id]; return next; });
+    }
   }
 
   const publicModels = useMemo(
@@ -314,8 +345,10 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
            <UptimeBadge value={info?.uptime} />
            <span className="model-latency" title={model.checkedAt ? new Date(model.checkedAt).toLocaleString(locale) : ''}>{model.ttftMs == null ? '—' : `${(model.ttftMs / 1000).toFixed(2)} ${t('models.seconds')}`}</span>
            <div className="model-actions" onClick={e => e.stopPropagation()} onKeyDown={e => e.stopPropagation()}>
-             <button className="model-copy" onClick={() => copyId(id)}>{t('models.copy')}</button>
-             <button className="model-copy" disabled={Boolean(testing) || model.probeSupported === false || !catalog.data} onClick={() => testModel(model)}>{testing === id ? t('models.testing') : t('models.test')}</button>
+              <div className="model-action-buttons">
+                <button className="model-copy" onClick={() => copyId(id)}>{t('models.copy')}</button>
+                <button className="model-copy" disabled={Boolean(testing[id]) || model.probeSupported === false || !catalog.data} onClick={() => testModel(model)}>{testing[id] ? t('models.testing') : t('models.test')}</button>
+              </div>
              {testResults[id] && <span className="model-test-result" role="status">{testResults[id].ok
                ? `${(testResults[id].ttftMs / 1000).toFixed(2)} ${t('models.seconds')} · ${testResults[id].tokensPerSecond == null ? '—' : testResults[id].tokensPerSecond} ${t('models.tokensPerSecond')}`
                : t('models.testFailed')}</span>}
@@ -332,6 +365,12 @@ export function ModelsView({ apiKey, onOpenKeyDialog }) {
     </p>}
     {resource.error && resource.data && <p className="balance-note is-error" role="alert" style={{ textAlign: 'center', marginTop: 18 }}>{t('balance.staleError', { error: translateError(resource.error) })}</p>}
     <ModelDialog model={details} onClose={() => setDetails(null)} />
+    {pendingTest && <TestConfirmation key={pendingTest.id} model={pendingTest} onCancel={() => setPendingTest(null)} onConfirm={skip => {
+      const model = pendingTest;
+      if (skip) { setSkipWarning(true); try { sessionStorage.setItem(TEST_WARNING_STORAGE, '1'); } catch { /* Storage may be disabled. */ } }
+      setPendingTest(null);
+      runTest(model);
+    }} />}
   </div>;
 }
 

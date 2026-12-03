@@ -60,6 +60,26 @@ test('balance is read using the buyer key, preserves zero and refreshes each req
   assert.equal((await fetch(base + '/api/account')).status, 401);
 });
 
+test('one buyer can test three distinct models concurrently; duplicates and overflow are rejected', async t => {
+  const waiting = [];
+  const started = [];
+  let notify;
+  const allStarted = new Promise(resolve => { notify = resolve; });
+  const base = await setup(t, async () => json({}), null,
+    { get: () => ({ data: ['a', 'b', 'c', 'd'].map(id => ({ id, output: ['text'] })) }) },
+    options => new Promise(resolve => {
+      started.push(options.model); waiting.push(resolve);
+      if (started.length === 3) notify();
+    }));
+  const post = id => fetch(`${base}/api/model-test?model=${id}&confirm=1`, { method: 'POST', headers: headers('buyer') });
+  const pending = ['a', 'b', 'c'].map(post);
+  await allStarted;
+  assert.equal((await post('a')).status, 429);
+  assert.equal((await post('d')).status, 429);
+  waiting.forEach(resolve => resolve({ ok: true, ttftMs: 1 }));
+  assert.deepEqual((await Promise.all(pending)).map(response => response.status), [200, 200, 200]);
+});
+
 test('old GitHub Pages origin no longer receives CORS access', async t => {
   const base = await setup(t, async () => json({ token_balance: 10000 }));
   const origin = 'https://l1ttlefox.github.io';

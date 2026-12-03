@@ -65,6 +65,27 @@ test('manual probe finishes on DONE even when usage is omitted', async () => {
   assert.equal(result.tokensPerSecond, null);
 });
 
+test('background GPT probe aborts on first reasoning token without consuming the rest', async () => {
+  let requestSignal;
+  let cancelled = false;
+  const encoder = new TextEncoder();
+  const result = await probeModel({ model: 'gpt-test', key: 'key', fetchImpl: async (url, options) => {
+    const body = JSON.parse(options.body);
+    assert.equal(body.max_completion_tokens, 1);
+    assert.equal(body.max_tokens, undefined);
+    assert.equal(body.reasoning_effort, 'minimal');
+    assert.equal(body.messages[0].content, '.');
+    requestSignal = options.signal;
+    return new Response(new ReadableStream({
+      start(controller) { controller.enqueue(encoder.encode('data: {"choices":[{"delta":{"reasoning_content":"x"}}]}\n\n')); },
+      cancel() { cancelled = true; },
+    }), { headers: { 'Content-Type': 'text/event-stream' } });
+  } });
+  assert.equal(result.ok, true);
+  assert.equal(requestSignal.aborted, true);
+  assert.equal(cancelled, true);
+});
+
 test('monitor persists one result per check and restores it after restart', async t => {
   const directory = await mkdtemp(join(tmpdir(), 'relay-monitor-'));
   t.after(() => rm(directory, { recursive: true, force: true }));

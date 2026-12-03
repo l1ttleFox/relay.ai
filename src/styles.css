@@ -805,6 +805,10 @@ button { font-family: inherit; }
 .model-trow:focus-visible { outline: 1px solid rgba(255, 255, 255, 0.5); outline-offset: -1px; }
 .model-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 6px; padding: 10px 0; }
 .model-actions .model-copy { margin: 0; }
+.model-action-buttons { display: flex; flex-wrap: nowrap; gap: 6px; }
+.model-action-buttons .model-copy { white-space: nowrap; padding: 0 8px; letter-spacing: 0; }
+.test-warning-option { display: flex; align-items: flex-start; gap: 10px; margin: 24px 0; color: var(--text-2); font-size: 14px; }
+.test-warning-option input { margin-top: 3px; }
 .model-test-result { flex-basis: 100%; text-align: right; font-size: 11px; color: var(--text-2); }
 .model-latency { font: 12px var(--mono); color: var(--text-2); }
 .model-copy:disabled { opacity: 0.45; cursor: default; }

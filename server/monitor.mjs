@@ -15,11 +15,17 @@ export async function probeModel({ model, key, manual = false, origin = process.
   let first = null;
   let last = null;
   let outputTokens = null;
+  // Abort the HTTP request as soon as a background probe receives its first
+  // token. Some gateways ignore max_tokens or expand it for reasoning models.
+  const probeController = new AbortController();
+  const budget = manual ? { max_tokens: 64 } : /^gpt-|^o[134](?:-|$)/.test(model)
+    ? { max_completion_tokens: 1, reasoning_effort: 'minimal' }
+    : { max_tokens: 1 };
   const response = await fetchImpl(new URL('/v1/chat/completions', origin), {
     method: 'POST', redirect: 'error',
     headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json', Accept: 'text/event-stream' },
-    signal: AbortSignal.any([AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
-    body: JSON.stringify({ model, messages: [{ role: 'user', content: manual ? 'Count from 1 to 30, separated by spaces. No explanation.' : 'Reply OK.' }], max_tokens: manual ? 64 : 1, stream: true, stream_options: { include_usage: true } }),
+    signal: AbortSignal.any([probeController.signal, AbortSignal.timeout(60000), ...(signal ? [signal] : [])]),
+    body: JSON.stringify({ model, messages: [{ role: 'user', content: manual ? 'Count from 1 to 30, separated by spaces. No explanation.' : '.' }], ...budget, stream: true, ...(manual ? { stream_options: { include_usage: true } } : {}) }),
   });
   if (!response.ok) { await response.body?.cancel(); return { ok: false, status: response.status, ttftMs: null, tokensPerSecond: null }; }
   if (!response.body || !response.headers.get('content-type')?.includes('text/event-stream')) { await response.body?.cancel(); return { ok: false, reason: 'invalid-stream', ttftMs: null, tokensPerSecond: null }; }
@@ -54,9 +60,15 @@ export async function probeModel({ model, key, manual = false, origin = process.
             first ??= performance.now();
             last = performance.now();
             chunks++;
+            if (!manual) {
+              finished = true;
+              probeController.abort();
+              break;
+            }
           }
           if (choice.finish_reason) finished = true;
         }
+        if (!manual && first != null) break;
       }
       // Usage is commonly sent after finish_reason; keep reading for manual tests.
       if (manual && finished && outputTokens == null && !doneEvent) finished = false;
